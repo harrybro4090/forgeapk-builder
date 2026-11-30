@@ -154,19 +154,50 @@ jobs:
           echo "Detected stack: $PROJECT_TYPE at $PROJECT_DIR"
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
+        run: |
+          if [ -n "${JAVA_HOME_17_X64:-}" ] && [ -d "$JAVA_HOME_17_X64" ]; then
+            echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+            echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+            echo "Using preinstalled Java 17 at $JAVA_HOME_17_X64"
+          elif command -v java >/dev/null 2>&1; then
+            echo "Using preinstalled Java: $(java -version 2>&1 | head -n 1)"
+          else
+            sudo apt-get update && sudo apt-get install -y openjdk-17-jdk
+          fi
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Verify Android SDK
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            echo "::error::Android SDK not found at $SDK_DIR"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name "sdkmanager" -type f 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            if [ ! -d "$SDK_DIR/platforms/android-34" ]; then
+              "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" >/dev/null 2>&1 || true
+            fi
+          fi
+          if [ -d "$SDK_DIR/platform-tools" ]; then
+            echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+          fi
+          echo "Using preinstalled Android SDK at $SDK_DIR"
 
-      - name: Setup Gradle (for Wrapper Runners)
+      - name: Setup Gradle 8.7 (for Wrapper Runners)
         if: env.PROJECT_TYPE == 'python_chaquopy' || env.PROJECT_TYPE == 'go_native' || env.PROJECT_TYPE == 'rust_native' || env.PROJECT_TYPE == 'cpp_native' || env.PROJECT_TYPE == 'java_runner'
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+        run: |
+          if ! command -v gradle >/dev/null 2>&1 || ! gradle --version | grep -qE 'Gradle 8\.(5|6|7|8|9)|Gradle 9\.'; then
+            curl -fsSL https://services.gradle.org/distributions/gradle-8.7-bin.zip -o /tmp/gradle.zip
+            unzip -q /tmp/gradle.zip -d /tmp/gradle-dist
+            echo "/tmp/gradle-dist/gradle-8.7/bin" >> "$GITHUB_PATH"
+            /tmp/gradle-dist/gradle-8.7/bin/gradle --version
+          else
+            gradle --version
+          fi
 
       - name: Setup Flutter
         if: env.PROJECT_TYPE == 'flutter' || env.PROJECT_TYPE == 'python_flet'
@@ -219,9 +250,18 @@ jobs:
 
       - name: Setup Python 3.11
         if: env.PROJECT_TYPE == 'python_kivy' || env.PROJECT_TYPE == 'python_flet' || env.PROJECT_TYPE == 'python_chaquopy'
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
+        run: |
+          CACHED_DIR=$(ls -d /opt/hostedtoolcache/Python/3.11.*/x64 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$CACHED_DIR" ] && [ -x "$CACHED_DIR/bin/python3" ]; then
+            export LD_LIBRARY_PATH="$CACHED_DIR/lib:${LD_LIBRARY_PATH:-}"
+            if "$CACHED_DIR/bin/python3" --version >/dev/null 2>&1; then
+              echo "$CACHED_DIR/bin" >> "$GITHUB_PATH"
+              echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+              echo "Using cached Python: $("$CACHED_DIR/bin/python3" --version)"
+              exit 0
+            fi
+          fi
+          echo "Using system Python: $(python3 --version)"
 
       - name: Build Python Flet APK
         if: env.PROJECT_TYPE == 'python_flet'
@@ -301,6 +341,7 @@ jobs:
         if: env.PROJECT_TYPE == 'python_chaquopy'
         run: |
           PYTHON_BIN=$(which python3)
+          PYTHON_VER=$("$PYTHON_BIN" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
           WRAPPER_DIR="$GITHUB_WORKSPACE/chaquopy-wrapper"
           rm -rf "$WRAPPER_DIR"
           mkdir -p "$WRAPPER_DIR/app/src/main/java/com/forgeapk/pyrunner"
@@ -389,7 +430,7 @@ jobs:
           plugins {
               id("com.android.application") version "8.5.2" apply false
               id("org.jetbrains.kotlin.android") version "1.9.24" apply false
-              id("com.chaquo.python") version "15.0.1" apply false
+              id("com.chaquo.python") version "16.0.0" apply false
           }
           EOF
 
@@ -428,7 +469,7 @@ jobs:
 
           chaquopy {
               defaultConfig {
-                  version = "3.11"
+                  version = "$PYTHON_VER"
                   buildPython("$PYTHON_BIN")
                   $pip_cfg
               }
